@@ -298,8 +298,8 @@ def set_location(sess, postal_code=None):
     modal flow): a page token (any storefront page carries one in its
     nav data; the warm-up homepage answer is a 2 KB stub without it)
     unlocks the rendered modal, whose own token unlocks the address change.
-    Best-effort: any failure leaves the session as it was (prices then
-    follow the exit's country). Returns True when the address changed."""
+    Best-effort: a failure leaves the delivery location unconfirmed.
+    Returns True only when the address change was confirmed."""
     postal_code = postal_code or sess.site["postal_code"]
     if not postal_code or sess.located == postal_code or not sess.glow_token:
         return False
@@ -321,7 +321,9 @@ def set_location(sess, postal_code=None):
         ok = bool(body.get("isAddressUpdated") or body.get("successful"))
     except Exception:
         ok = False
-    sess.located = postal_code   # never retried within a session; a new session tries again
+    # Do not cache an unconfirmed location, including ambiguous failures
+    # after submitting the change. A later call can retry.
+    sess.located = postal_code if ok else None
     return ok
 
 

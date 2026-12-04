@@ -16,13 +16,10 @@ mcp = FastMCP("Amazon Scraper")
 LOCAL_READ = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
 )
-SUGGESTIONS_READ = ToolAnnotations(
+# Anonymous session setup (cookies, delivery region and challenges) is
+# incidental to retrieving public data, not a caller-visible write operation.
+EXTERNAL_READ = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True,
-)
-# Storefront calls may change delivery location or verify a challenge in an
-# anonymous session. Repeating a call can initialize and change a new session.
-STOREFRONT = ToolAnnotations(
-    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True,
 )
 
 
@@ -39,7 +36,7 @@ def status() -> dict:
     return {"status": "ok"}
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def product_details(product: str, country: str | None = None, language: str | None = None,
                           postal_code: str | None = None) -> dict:
     """Get public Amazon product details, price, availability, seller, images and top reviews. Product is an ASIN or Amazon product URL; country=ES selects Amazon Spain. Prices are unauthenticated and may differ from Prime member prices."""
@@ -47,7 +44,7 @@ async def product_details(product: str, country: str | None = None, language: st
                                    product=product, country=country, language=language, postal_code=postal_code)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def product_bulk(products_csv: str, country: str | None = None, language: str | None = None,
                        postal_code: str | None = None) -> dict:
     """Get concise public details for up to 10 comma-separated Amazon ASINs or product URLs."""
@@ -55,7 +52,7 @@ async def product_bulk(products_csv: str, country: str | None = None, language: 
                                    products=products_csv, country=country, language=language, postal_code=postal_code)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def product_offers(product: str, country: str | None = None, language: str | None = None,
                          page: int = 1, condition: str = "all", prime_only: bool = False,
                          postal_code: str | None = None) -> dict:
@@ -65,21 +62,21 @@ async def product_offers(product: str, country: str | None = None, language: str
                                    condition=condition, prime_only=prime_only, postal_code=postal_code)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def product_reviews(product: str, country: str | None = None, language: str | None = None) -> dict:
     """Get the top public reviews shown inline on an Amazon product page; full review pagination requires login."""
     return await asyncio.to_thread(_call, schemas.ProductSchema, products.reviews,
                                    product=product, country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def product_variations(product: str, country: str | None = None, language: str | None = None) -> dict:
     """List a product's known size, style or color variations and their ASINs."""
     return await asyncio.to_thread(_call, schemas.ProductSchema, products.variations,
                                    product=product, country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def search_products(query: str, country: str | None = None, language: str | None = None,
                           page: int = 1, sort: str = "relevance", category: str | None = None,
                           min_price: float | None = None, max_price: float | None = None,
@@ -91,7 +88,7 @@ async def search_products(query: str, country: str | None = None, language: str 
                                    brand=brand, is_prime=is_prime)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def best_sellers(category: str = "", country: str | None = None, language: str | None = None,
                        list_type: str = "best_sellers", page: int = 1) -> dict:
     """Get a public Amazon best-seller, new-release, mover, wish or gift list for a marketplace and category."""
@@ -100,7 +97,7 @@ async def best_sellers(category: str = "", country: str | None = None, language:
                                    list_type=list_type, page=page)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def deals(country: str | None = None, language: str | None = None, page: int = 1,
                 min_discount: int | None = None, max_discount: int | None = None,
                 sort: str = "featured", include_prices: bool = True) -> dict:
@@ -111,14 +108,14 @@ async def deals(country: str | None = None, language: str | None = None, page: i
                                    sort=sort, include_prices=include_prices)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def scrape_url(url: str, language: str | None = None, postal_code: str | None = None) -> dict:
     """Parse an Amazon product, search, seller, influencer, best-seller or deals URL and return matching public data. Only Amazon marketplace links are accepted."""
     return await asyncio.to_thread(_call, schemas.ScrapeUrlSchema, products.scrape_url,
                                    url=url, language=language, postal_code=postal_code)
 
 
-@mcp.tool(annotations=SUGGESTIONS_READ)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def search_autocomplete(query: str, country: str | None = None,
                               category: str | None = None, limit: int = 11) -> dict:
     """Get public Amazon search suggestions for a query and marketplace."""
@@ -126,14 +123,14 @@ async def search_autocomplete(query: str, country: str | None = None,
                                    query=query, country=country, category=category, limit=limit)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def search_categories(country: str | None = None, language: str | None = None) -> dict:
     """List the search departments available on an Amazon marketplace."""
     return await asyncio.to_thread(_call, schemas.CategoriesSchema, search.categories,
                                    country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def category_tree(category: str, country: str | None = None,
                         language: str | None = None) -> dict:
     """Get an Amazon browse category's ancestors, children and refinements. Category accepts a node ID or category URL."""
@@ -141,7 +138,7 @@ async def category_tree(category: str, country: str | None = None,
                                    category=category, country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def category_products(category: str, country: str | None = None,
                             language: str | None = None, page: int = 1,
                             sort: str = "relevance", min_price: float | None = None,
@@ -154,7 +151,7 @@ async def category_products(category: str, country: str | None = None,
                                    brand=brand, is_prime=is_prime)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def product_lookup(identifier: str, country: str | None = None,
                          language: str | None = None) -> dict:
     """Look up public Amazon products by UPC, EAN, GTIN or ISBN identifier."""
@@ -162,7 +159,7 @@ async def product_lookup(identifier: str, country: str | None = None,
                                    identifier=identifier, country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def best_seller_categories(category: str = "", country: str | None = None,
                                  language: str | None = None) -> dict:
     """List subcategories of an Amazon best-seller category or the marketplace root."""
@@ -171,7 +168,7 @@ async def best_seller_categories(category: str = "", country: str | None = None,
                                    category=category, country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def seller_details(seller: str, country: str | None = None,
                          language: str | None = None) -> dict:
     """Get a public Amazon seller profile by seller ID or seller URL."""
@@ -179,7 +176,7 @@ async def seller_details(seller: str, country: str | None = None,
                                    seller=seller, country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def seller_feedback(seller: str, country: str | None = None,
                           language: str | None = None, page: int = 1,
                           rating: str = "all", period: str = "lifetime",
@@ -190,7 +187,7 @@ async def seller_feedback(seller: str, country: str | None = None,
                                    page=page, rating=rating, period=period, sort=sort)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def seller_products(seller: str, country: str | None = None,
                           language: str | None = None, page: int = 1,
                           sort: str = "relevance", query: str | None = None) -> dict:
@@ -200,7 +197,7 @@ async def seller_products(seller: str, country: str | None = None,
                                    page=page, sort=sort, query=query)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def influencer_details(influencer: str, country: str | None = None,
                              language: str | None = None) -> dict:
     """Get a public Amazon influencer storefront and its first page of posts."""
@@ -208,7 +205,7 @@ async def influencer_details(influencer: str, country: str | None = None,
                                    influencer=influencer, country=country, language=language)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def influencer_posts(influencer: str, country: str | None = None,
                            language: str | None = None, post_type: str = "all") -> dict:
     """List public posts from an Amazon influencer storefront."""
@@ -217,7 +214,7 @@ async def influencer_posts(influencer: str, country: str | None = None,
                                    post_type=post_type)
 
 
-@mcp.tool(annotations=STOREFRONT)
+@mcp.tool(annotations=EXTERNAL_READ)
 async def influencer_post_products(post: str, country: str | None = None,
                                    language: str | None = None,
                                    influencer: str | None = None) -> dict:

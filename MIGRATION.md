@@ -11,42 +11,28 @@ Run from the production Switchboard checkout on the Docker host.
 docker exec switchboard-prod-manager python -m gateway.registry_cli list | awk -F '\t' '$1 == "amazon"'
 ```
 
-In Manager, confirm that `amazon` is the existing enabled anonymous HTTP source and its endpoint is the one above. Save the source revision, reviewed public contracts and profile grants to your private change record. Include tool IDs, upstream and public names, aliases, fixed arguments for variants, schemas, annotations, approval states and grants for every profile. Use the existing production Registry backup procedure before changing the endpoint.
+In Manager, confirm that `amazon` is the existing enabled anonymous HTTP source and its endpoint is the one above. Save the source revision, reviewed public contracts and profile grants to your private change record. Include tool IDs, upstream and public names, aliases, fixed arguments for variants, schemas, annotations, approval states and grants for every profile. Take a deployment snapshot using the host/VM backup procedure before changing the endpoint if needed; Core does not own backup/restore.
 
 ## 2. Stage the reviewed add-on revision
 
-After publication, replace `<reviewed-tag>` with a release tag for the reviewed commit. The installer deploys a new Compose project and records the existing source revision while traffic continues to the old endpoint.
+After publication, use the reviewed branch or release tag (prefer an immutable release tag for reproducibility). The installer deploys a new Compose project and records the existing source revision while traffic continues to the old endpoint.
 
 ```sh
 ./switchboard addon install https://github.com/onogai/agent-switchboard-amazon.git \
-  --ref '<reviewed-tag>' --name amazon --target production --stage-for-replacement
+  --ref main --name amazon --target production --stage-for-replacement
 ./switchboard addon logs amazon
 ./switchboard addon cutover amazon --dry-run
 ```
 
 The candidate endpoint is `http://addon-amazon:8769/mcp`. From the add-on network, compare its raw `tools/list` with the baseline. Probe `status`, then compare representative calls against both endpoints, including product details and offers with a known marketplace and postal code, search, and autocomplete. Compare result shape, currency and availability handling. Live prices can change between calls. [Baseline tool contracts](tests/contracts.json)
 
-## 3. Check how the deployed Core reads upstream annotations
+## 3. Check upstream annotations and Core compatibility
 
-The add-on provides all four hints in `tools/list`. Some production Core images ship an optional historical discovery policy that overwrites annotations for source ID `amazon`. Check the running Manager image before cutting over.
+The candidate must declare all 22 tools read-only, non-destructive and idempotent, with `openWorldHint: false` for `status` and true for every other tool. Verify the raw candidate catalog using the HTTP smoke test and compare the public schemas against the existing source.
 
-```sh
-docker exec -i switchboard-prod-manager python - <<'PY'
-from gateway import source_policy
+Current production Core releases may still apply historical Amazon-specific annotation overrides. Those overrides also mark Amazon tools read-only and non-destructive, but report every tool as open-world and omit the idempotence hint. This does not block this replacement because the candidate's actual semantics are compatible with those conservative public contracts. Do not claim that such a Core preserves the new upstream hints verbatim.
 
-for name, hints in {
-    "status": dict(readOnlyHint=True, destructiveHint=False,
-                   idempotentHint=True, openWorldHint=False),
-    "product_details": dict(readOnlyHint=False, destructiveHint=False,
-                            idempotentHint=False, openWorldHint=True),
-}.items():
-    if source_policy.annotations("amazon", name, hints) != hints:
-        raise SystemExit("Current Core overrides Amazon annotations. Pause before cutover.")
-print("Core accepts upstream annotations.")
-PY
-```
-
-If the check fails, keep serving the existing endpoint and rerun the gate after a provider-neutral Switchboard release accepts upstream hints for this source. Core's normal contract review uses the observed hints and can reject a stricter public contract such as closed-world `status` while the legacy override is active.
+Provider-neutral Core uses `source_policy.annotations(hints)` without a source name. After upgrading to it, refresh Amazon and inspect its observed annotations. Adopt the accurate upstream annotations after review, without changing intended grants, names, aliases or customized schemas. No Amazon-specific Core patch is required.
 
 ## 4. Cut over and reapprove
 
