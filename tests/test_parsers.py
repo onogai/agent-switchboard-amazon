@@ -284,6 +284,30 @@ class ParserTests(unittest.TestCase):
         assert not fetch.set_location(session, "10002")
         session.curl.post.assert_called_once()
 
+    def test_failed_delivery_location_is_not_cached(self):
+        session = SimpleNamespace(
+            site=US, located="10001", glow_token="synthetic", headers=dict, curl=Mock()
+        )
+        session.curl.get.return_value.text = 'CSRF_TOKEN: "synthetic"'
+        response = session.curl.post.return_value
+        response.status_code = 200
+        response.text = "{}"
+        response.json.side_effect = [{"isAddressUpdated": False}, {"isAddressUpdated": True}]
+        assert not fetch.set_location(session, "10002")
+        assert session.located is None
+        assert fetch.set_location(session, "10002")
+        assert session.located == "10002"
+        assert session.curl.post.call_count == 2
+
+    def test_delivery_location_transport_failure_is_not_cached(self):
+        session = SimpleNamespace(
+            site=US, located="10001", glow_token="synthetic", headers=dict, curl=Mock()
+        )
+        session.curl.get.return_value.text = 'CSRF_TOKEN: "synthetic"'
+        session.curl.post.side_effect = RuntimeError("transport failed")
+        assert not fetch.set_location(session, "10002")
+        assert session.located is None
+
     def test_click_through_page_detected(self):
         html = """
           <form action="/errors_page/validateCaptcha">

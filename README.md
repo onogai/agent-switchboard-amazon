@@ -33,7 +33,7 @@ Most calls default to the US marketplace or infer the country from an Amazon URL
 | Influencers | `influencer_details`, `influencer_posts`, `influencer_post_products` |
 | URL dispatch | `scrape_url` |
 
-`status` is a local read. `search_autocomplete` reads from Amazon's suggestions service. The other tools can update an anonymous storefront session's delivery location or challenge state. The MCP hints mark those calls as non-destructive, open-world and potentially state-changing on repeat. The add-on has no account, checkout, cart or order operations.
+All 22 tools retrieve public data without intended changes to user or marketplace resources. `status` is a local read; all other tools are open-world reads. Anonymous session setup (cookies, delivery location and challenge state) is an implementation detail of retrieval. The add-on has no account, checkout, cart or order operations. Idempotence describes effects, not identical prices or results on repeated calls. Delivery location is cached only after Amazon confirms it.
 
 ## Validate
 

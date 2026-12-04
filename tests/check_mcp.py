@@ -19,13 +19,12 @@ async def check(endpoint):
             raw = tool.model_dump(by_alias=True)
             contract = {key: raw.get(key) for key in ("description", "inputSchema", "outputSchema")}
             assert contract == expected[name], f"Contract drift for {name}"
-            read_only = name in {"status", "search_autocomplete"}
             assert raw["annotations"] is not None, f"Missing annotations for {name}"
             hints = {key: value for key, value in raw["annotations"].items() if value is not None}
             assert hints == {
-                "readOnlyHint": read_only,
+                "readOnlyHint": True,
                 "destructiveHint": False,
-                "idempotentHint": read_only,
+                "idempotentHint": True,
                 "openWorldHint": name != "status",
             }, (name, hints)
 
