@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!requirements.txt
+!amazon/
+!amazon/*.py
+!schema_fields.py
+!mcp_server.py

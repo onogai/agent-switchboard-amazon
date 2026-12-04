@@ -1,0 +1,10 @@
+schema: 2
+id: amazon
+name: Amazon
+compose: compose.addon.yaml
+service: amazonmcp
+services: amazonmcp
+state_dirs: config
+mcp_auth: none
+mcp_port: 8769
+mcp_path: /mcp

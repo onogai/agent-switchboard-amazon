@@ -1,0 +1,30 @@
+services:
+  amazonmcp:
+    build: .
+    user: "${HOST_UID:?[HOST_UID required]}:${HOST_GID:?[HOST_GID required]}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=64m
+    volumes:
+      - type: bind
+        source: ${SWITCHBOARD_ADDON_STATE:?Add-on state path required}/config
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      addons:
+        aliases: ["${SWITCHBOARD_ADDON_DNS:?Add-on DNS alias required}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8769), timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+networks:
+  addons:
+    external: true
+    name: ${SWITCHBOARD_ADDONS_NETWORK:?Add-on network required}
