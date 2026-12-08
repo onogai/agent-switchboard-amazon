@@ -8,8 +8,9 @@ import sys
 from fastmcp import Client
 
 
-async def check(endpoint):
-    expected = json.loads(Path(__file__).with_name("contracts.json").read_text(encoding="utf-8"))
+async def check(endpoint, *, stdin_contracts=False):
+    expected = (json.load(sys.stdin) if stdin_contracts else
+                json.loads(Path(__file__).with_name("contracts.json").read_text(encoding="utf-8")))
     async with Client(endpoint, timeout=15) as client:
         tools = await client.list_tools()
         catalog = {tool.name: tool for tool in tools}
@@ -36,4 +37,4 @@ async def check(endpoint):
 
 
 if __name__ == "__main__":
-    asyncio.run(check(sys.argv[1]))
+    asyncio.run(check(sys.argv[1], stdin_contracts=sys.argv[2:] == ["--stdin-contracts"]))

@@ -35,7 +35,7 @@ deploy() {
 }
 
 check() {
-    local container image
+    local container
     container=$(docker ps -q --filter "label=com.docker.compose.project=$1" \
         --filter "label=com.switchboard.addon.state=$state/$1")
     test -n "$container"
@@ -59,19 +59,18 @@ if standalone == "yes":
 else:
     assert not any(ports.values())
 ' "$1" "$state/$1" "$2" "$3"
-    image=$(docker inspect --format '{{.Image}}' "$container")
-    docker run --rm --network "$2" \
-        --mount "type=bind,src=$PWD/tests,dst=/tests,readonly" "$image" \
-        python /tests/check_mcp.py "http://$1:8769/mcp"
+    # A running container can retain an untagged image after a rebuild.
+    # Run an independent HTTP client process inside it, not by its old image ID.
+    docker exec -i "$container" python -c "$(cat tests/check_mcp.py)" \
+        "http://$1:8769/mcp" --stdin-contracts < tests/contracts.json
 }
 
 docker network create "$network"
 deploy "$project" "$network" install_addon.sh
 check "$project" "$network" no
 container=$(docker ps -q --filter "label=com.docker.compose.project=$project")
-image=$(docker inspect --format '{{.Image}}' "$container")
-docker run --rm --network none \
-    --mount "type=bind,src=$PWD/tests,dst=/tests,readonly" "$image" \
+docker run --rm --pull never --network none \
+    --mount "type=bind,src=$PWD/tests,dst=/tests,readonly" "$project-$project" \
     python -m unittest discover -s /tests -v
 
 # Retain a harmless proxy setting without contacting it.
