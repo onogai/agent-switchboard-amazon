@@ -1,6 +1,8 @@
 services:
-  amazonmcp:
+  amazon:
     build: .
+    labels:
+      com.switchboard.addon.state: "${SWITCHBOARD_ADDON_STATE_DIR:?State directory required}"
     user: "${HOST_UID:?[HOST_UID required]}:${HOST_GID:?[HOST_GID required]}"
     restart: unless-stopped
     read_only: true
@@ -10,14 +12,14 @@ services:
       - /tmp:rw,nosuid,noexec,size=64m
     volumes:
       - type: bind
-        source: ${SWITCHBOARD_ADDON_STATE:?Add-on state path required}/config
+        source: ${SWITCHBOARD_ADDON_STATE_DIR:?Add-on state path required}/config
         target: /data
         read_only: true
         bind:
           create_host_path: false
     networks:
       addons:
-        aliases: ["${SWITCHBOARD_ADDON_DNS:?Add-on DNS alias required}"]
+        aliases: ["${SWITCHBOARD_ADDON_INSTANCE_NAME:?Add-on DNS alias required}"]
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8769), timeout=2).close()"]
       interval: 5s
@@ -27,4 +29,4 @@ services:
 networks:
   addons:
     external: true
-    name: ${SWITCHBOARD_ADDONS_NETWORK:?Add-on network required}
+    name: ${SWITCHBOARD_NETWORK:?Add-on network required}
