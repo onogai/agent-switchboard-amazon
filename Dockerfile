@@ -6,6 +6,7 @@ COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 COPY amazon ./amazon
 COPY schema_fields.py mcp_server.py ./
+RUN chmod -R a+rX /app
 USER 65532:65532
 EXPOSE 8769
 CMD ["python", "mcp_server.py"]

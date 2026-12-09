@@ -11,13 +11,17 @@ On the Docker host with a running Switchboard Core and Manager, use the standard
 ./switchboard addons
 ```
 
-In Manager, review the new `amazon` source and approve the tools and profiles you intend to expose. Use the staged replacement runbook for an existing production source. It also shows how to verify that the running Core accepts the upstream annotations for source ID `amazon`. [Production migration runbook](MIGRATION.md)
+In Manager, review the new `amazon` source and approve the tools and profiles you intend to expose. Existing production state migration is handled separately by the Switchboard deployment migration. No compatibility with the legacy installer is required.
+
+### Standalone
+
+Clone with `git clone --recurse-submodules https://github.com/onogai/agent-switchboard-amazon.git` (after updates, run `git submodule update --init --recursive`). Run `./install_standalone.sh` as a non-root Docker operator. The MCP endpoint is available only at `http://127.0.0.1:8769/mcp`; standalone state defaults to `$HOME/.local/share/switchboard-addons/amazon`. Set `SWITCHBOARD_ADDON_STATE_DIR` to an absolute retained state directory if needed. Both entry points use the same deployment code; integrated deployment publishes no host ports.
 
 ## Configuration
 
-The default configuration uses direct outbound HTTPS and requires no Amazon login, API key or cookies. The schema-v2 installer creates `addons/<instance>/state/config/` and mounts it read-only. Sessions and cookies stay in memory and disappear at restart.
+The default configuration uses direct outbound HTTPS and requires no Amazon login, API key or cookies. The Amazon installer creates `<deployment-root>/addons/<instance>/state/config/` and mounts it read-only. Sessions and cookies stay in memory and disappear at restart.
 
-If needed, put the outbound proxy URL on a single line in `addons/<instance>/state/config/proxy-url`. Create it with mode `0600` and ownership matching the add-on's runtime UID. Restart with `./switchboard addon restart <instance>` after changing it. Keep the file in installer-owned state. A direct Python launch also accepts the existing `AMAZON_PROXY` environment variable when the file is absent.
+If needed, put the outbound proxy URL on a single line in `addons/<instance>/state/config/proxy-url`. Create it with mode `0600` and ownership matching the add-on's runtime UID. Restart with `./switchboard addon restart <instance>` after changing it. Keep the file in the add-on-owned state. A direct Python launch also accepts the existing `AMAZON_PROXY` environment variable when the file is absent.
 
 Most calls default to the US marketplace or infer the country from an Amazon URL. Pass `country="ES"` for Spain. Product details, bulk lookup, offers and URL dispatch accept a delivery postal code. Results depend on egress, regional availability and layouts. Amazon may throttle or block requests, and some marketplaces may require local egress. Prices and stock can change, Prime member-only prices require sign-in, and full review pagination is outside the public storefront.
 
@@ -37,6 +41,6 @@ All 22 tools retrieve public data without intended changes to user or marketplac
 
 ## Validate
 
-Run `tests/smoke.sh` with Docker Compose. It builds the pinned image and checks the private HTTP endpoint, all 22 tool contracts and annotations, and the offline parser tests. CI runs the same command.
+Initialize submodules and run `tests/smoke.sh` as a non-root operator with Docker Compose. It exercises both installers, the retained proxy configuration, real MCP calls (including all 22 contracts and annotations), container isolation, standalone loopback binding and offline parser tests. CI runs the same command; no Amazon network requests are required.
 
 MIT licensed. The scraper is derived from [Omkar Cloud's Amazon Scraper](https://github.com/omkarcloud/amazon-scraper).
