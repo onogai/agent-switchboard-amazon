@@ -5,7 +5,8 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt
 COPY amazon ./amazon
-COPY schema_fields.py mcp_server.py ./
+COPY scraper_utils ./scraper_utils
+COPY schema_fields.py mcp_server.py config.py cache.py egress.py fastjson.py identity_pool.py scraper_errors.py ./
 RUN chmod -R a+rX /app
 USER 65532:65532
 EXPOSE 8769

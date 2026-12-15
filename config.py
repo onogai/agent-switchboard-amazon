@@ -15,6 +15,7 @@ Everything else below is a plain constant with a working default — edit it
 here if you need to.
 """
 import os
+from pathlib import Path
 
 PORT = int(os.environ.get("PORT", "8000"))
 
@@ -22,7 +23,14 @@ PORT = int(os.environ.get("PORT", "8000"))
 MAX_RETRIES = 3
 RETRY_BACKOFF = 2          # seconds, multiplied by the attempt number
 
-AMAZON_PROXY = os.environ.get("AMAZON_PROXY") or None
+def _configured_proxy():
+    try:
+        return Path("/data/proxy-url").read_text(encoding="utf-8").strip() or None
+    except FileNotFoundError:
+        return os.environ.get("AMAZON_PROXY") or None
+
+
+AMAZON_PROXY = _configured_proxy()
 
 # With a proxy set, every session goes through it (the package asks for a
 # per-country exit; one proxy serves them all). Without it: direct.

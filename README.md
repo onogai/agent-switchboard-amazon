@@ -44,3 +44,5 @@ All 22 tools retrieve public data without intended changes to user or marketplac
 Initialize submodules and run `tests/smoke.sh` as a non-root operator with Docker Compose. It exercises both installers, the retained proxy configuration, real MCP calls (including all 22 contracts and annotations), container isolation, standalone loopback binding and offline parser tests. CI runs the same command; no Amazon network requests are required.
 
 MIT licensed. The scraper is derived from [Omkar Cloud's Amazon Scraper](https://github.com/omkarcloud/amazon-scraper).
+
+For upstream provenance and update procedure, see [UPSTREAM.md](UPSTREAM.md).

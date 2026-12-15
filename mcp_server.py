@@ -10,6 +10,7 @@ from mcp.types import ToolAnnotations
 
 from amazon import influencers, products, rankings, schemas, search, sellers
 from schema_fields import load_query
+from cache import DontCache
 
 mcp = FastMCP("Amazon Scraper")
 
@@ -27,7 +28,8 @@ def _call(schema, function, **kwargs):
     data, error = load_query(schema, {key: value for key, value in kwargs.items() if value is not None})
     if error:
         raise ValueError(error["error"])
-    return function(**data)
+    result = function(**data)
+    return result.data if isinstance(result, DontCache) else result
 
 
 @mcp.tool(annotations=LOCAL_READ)

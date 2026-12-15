@@ -5,3 +5,12 @@
 !amazon/*.py
 !schema_fields.py
 !mcp_server.py
+
+!scraper_utils/
+!scraper_utils/*.py
+!config.py
+!cache.py
+!egress.py
+!fastjson.py
+!identity_pool.py
+!scraper_errors.py

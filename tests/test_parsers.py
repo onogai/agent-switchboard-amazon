@@ -322,7 +322,7 @@ class ParserTests(unittest.TestCase):
     def test_transport_error_cannot_echo_proxy_credentials(self):
         session = Mock()
         session.curl.request.side_effect = RuntimeError("Proxy URL contained a secret")
-        with patch.object(fetch, "session", return_value=session), patch.object(fetch, "RETRIES", 0):
+        with patch.object(fetch._sessions, "borrow", return_value=session), patch.object(fetch._sessions, "give_back"), patch.object(fetch, "_note_failure"), patch.object(fetch, "RETRIES", 0):
             with self.assertRaisesRegex(fetch.AmazonUpstreamError, r"^suggestions: transport failure \(RuntimeError\)$"):
                 fetch._request("US", "GET", "/api/2017/suggestions", purpose="aapi", label="suggestions")
 
@@ -349,3 +349,48 @@ class ParserTests(unittest.TestCase):
         assert filtered["rh"] == "n:172282,p_85:123" and filtered["page"] == "2"
         assert response["applied_refinements"] == ["p_85:123"]
         assert response["results"] == [{"asin": "B000000001"}]
+
+
+class SessionPoolTests(unittest.TestCase):
+    def test_reuse_across_threads_and_retire_on_budget(self):
+        import threading
+        import identity_pool
+        retired = []
+        pool = identity_pool.Pool("test", lambda key, hint: identity_pool.Identity(),
+                                  mode="exclusive", budget=2,
+                                  on_retire=lambda ident, reason: retired.append(ident))
+        seen = []
+        def use():
+            ident = pool.borrow("ES")
+            seen.append(ident)
+            pool.give_back(ident)
+        for _ in range(3):
+            thread = threading.Thread(target=use)
+            thread.start()
+            thread.join()
+        self.assertEqual(len(seen), 3)
+        self.assertIs(seen[0], seen[1])
+        self.assertIsNot(seen[1], seen[2])
+        self.assertEqual(retired, [seen[0]])
+        pool.clear()
+
+    def test_expired_session_is_retired_on_next_borrow(self):
+        import identity_pool
+        retired = []
+        pool = identity_pool.Pool("test", lambda key, hint: identity_pool.Identity(),
+                                  mode="exclusive", max_age=1,
+                                  on_retire=lambda ident, reason: retired.append(ident))
+        first = pool.borrow("ES")
+        pool.give_back(first)
+        first.minted_at -= 2
+        second = pool.borrow("ES")
+        self.assertIsNot(first, second)
+        self.assertEqual(retired, [first])
+        pool.give_back(second)
+        pool.clear()
+
+    def test_dont_cache_is_unwrapped_at_mcp_boundary(self):
+        from cache import DontCache
+        from mcp_server import _call
+        with patch("mcp_server.load_query", return_value=({}, None)):
+            self.assertEqual(_call(None, lambda: DontCache({"results": []})), {"results": []})

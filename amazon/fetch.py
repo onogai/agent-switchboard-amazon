@@ -633,7 +633,7 @@ def set_location(sess, postal_code=None):
         ok = bool(body.get("isAddressUpdated") or body.get("successful"))
     except Exception:
         ok = False
-    sess.located = postal_code   # never retried within a session; a new session tries again
+    sess.located = postal_code if ok else None  # Switchboard: only confirmed locations
     return ok
 
 
@@ -794,11 +794,11 @@ def _request(country, method, path, *, params=None, data=None, json_body=None, h
                 resp = None
             except Exception as e:
                 if counted:
-                    _note_failure(sess, f"{type(e).__name__}: {e}")
+                    _note_failure(sess, f"transport failure ({type(e).__name__})")
                 sess.dead = True
                 attempt += 1
                 if attempt > RETRIES:
-                    raise AmazonUpstreamError(f"{label}: {type(e).__name__}: {e}")
+                    raise AmazonUpstreamError(f"{label}: transport failure ({type(e).__name__})") from None
                 delay = 0.5 * attempt
                 continue
             if reason and CHECKPOINT_REASON in reason:
