@@ -865,6 +865,12 @@ def _buybox(doc, site):
     merchant = first_text(doc, "#merchantInfoFeature_feature_div, #merchant-info") or ""
     ships_from = None
     sold_by = None
+    merchant_feature = first(doc, "#merchantInfoFeature_feature_div")
+    merchant_label = first_text(merchant_feature, ".offer-display-feature-label")
+    merchant_value = first_text(merchant_feature, ".offer-display-feature-text-message")
+    if merchant_value and merchant_label and merchant_label.lower() in ("remitente / vendedor", "shipper / seller"):
+        ships_from = merchant_value
+        sold_by = merchant_value
     for cell in doc.select("#tabular-buybox [tabular-attribute-name]"):
         label = (cell.get("tabular-attribute-name") or "").lower()
         value = first_text(cell, ".tabular-buybox-text-message") or text(cell)
@@ -1002,16 +1008,41 @@ def _unit_price(scope):
     return {"amount": amount, "per": clean(match.group(1))}
 
 
+def _current_price_text(scope):
+    """Read the main price before considering other prices in the apex block.
+
+    Some Amazon pages leave its accessibility span blank while rendering the
+    actual amount in the visible digits. Other prices in the same block can be
+    payment options, so a broad .a-price fallback must come last.
+    """
+    for price in scope.select(".priceToPay, .apexPriceToPay, .apex-pricetopay-value"):
+        if price.find_parent(class_=_SNS_CLASSES) is not None or price.find_parent(id=_SNS_IDS) is not None:
+            continue
+        offscreen = first(price, ".a-offscreen, .aok-offscreen")
+        value = text(offscreen)
+        if amount_of(value) is not None:
+            return value
+        visible = first(price, '[aria-hidden="true"]')
+        value = clean(visible.get_text("", strip=True)) if visible is not None else None
+        if amount_of(value) is not None:
+            return value
+    return None
+
+
 def _price(doc, currency):
     scopes = [first(doc, sel) for sel in ("#apex_desktop", "#corePriceDisplay_desktop_feature_div", "#corePrice_feature_div",
                                           "#corePrice_desktop", "#price", "#buybox")]
     scopes = [sc for sc in scopes if sc is not None]
     current = strike = scope = None
+    current_text = None
     for scope in scopes:
-        current = _outside_unit_price(scope.select(
-            ".priceToPay .a-offscreen, .apexPriceToPay .a-offscreen, .a-price:not([data-a-strike=true]) .a-offscreen")) \
-            or _outside_unit_price(scope.select(".priceToPay .aok-offscreen, .apexPriceToPay .aok-offscreen, .aok-offscreen"))
-        if current is not None and amount_of(text(current)) is not None:
+        current_text = _current_price_text(scope)
+        if current_text is None:
+            current = _outside_unit_price(scope.select(
+                ".priceToPay .a-offscreen, .apexPriceToPay .a-offscreen, .a-price:not([data-a-strike=true]) .a-offscreen")) \
+                or _outside_unit_price(scope.select(".priceToPay .aok-offscreen, .apexPriceToPay .aok-offscreen, .aok-offscreen"))
+            current_text = text(current)
+        if amount_of(current_text) is not None:
             # strike-through / RRP ("UVP", "Prix conseillé", "List Price"), never the per-unit price
             strike = _outside_unit_price(scope.select(".basisPrice .a-offscreen")) \
                 or _outside_unit_price(scope.select("[data-a-strike=true] .a-offscreen")) \
@@ -1020,7 +1051,7 @@ def _price(doc, currency):
         current = None
     if scope is None:
         return None
-    block = money(text(current), currency) if current is not None else None
+    block = money(current_text, currency)
     if block is None:
         block = {"amount": None, "currency": currency}
     block["list_price"] = amount_of(text(strike)) if strike is not None else None
@@ -1100,7 +1131,7 @@ def product_page(html_text, site):
                                   "#mir-layout-DELIVERY_BLOCK .a-icon-prime, #prime-badge, #primeExclusivePricingMessage")),
         "rating": {"average": rating, "count": ratings_count, "histogram": _histogram(doc)} if rating is not None or ratings_count else None,
         "bought_past_month": bought_past_month(first_text(doc, "#social-proofing-faceout-title-tk_bought")),
-        "badges": {"is_best_seller": "best seller" in badge_text.lower(), "is_amazons_choice": "amazon's choice" in badge_text.lower(),
+        "badges": {"is_best_seller": "best seller" in badge_text.lower(), "is_amazons_choice": "amazon's choice" in badge_text.lower() or bool(first(doc, "#acBadge_feature_div .mvt-ac-badge-wrapper")),
                    "best_seller_text": clean(badge_text) or None,
                    "is_climate_pledge_friendly": bool(first(doc, "#climatePledgeFriendly, #climatePledgeFriendlyBadge"))},
         "categories": breadcrumbs,
