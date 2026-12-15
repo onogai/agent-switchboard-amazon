@@ -1,12 +1,15 @@
-"""Resolve Amazon URLs and bare identifiers into validated tool inputs.
+"""Amazon reference parsing: ONE param per input that auto-detects its
+forms (tripadvisor QueryOrLinkField convention — never a sibling `url`/`id`
+pair). Every resolver returns a plain value so the validated params stay
+usable as a response-cache key:
 
   product     B00939I7EK | 0132350882 (ISBN-10) | any amazon.<tld> link with
               /dp/<asin>, /gp/product/<asin>, /gp/aw/d/<asin>,
               /product-reviews/<asin>, /<slug>/dp/<asin>  -> the ASIN
-  seller      A000000000001 | amazon.com/sp?seller=<id> | amazon.com/s?me=<id>
+  seller      A1D09S7Q0OD6TH | amazon.com/sp?seller=<id> | amazon.com/s?me=<id>
               | any link carrying seller=/me=/marketplaceID  -> the seller id
-  influencer  examplecreator | amazon.com/shop/examplecreator[/…]  -> the handle
-  post        EXAMPLEPOST01 | amazon.com/shop/examplecreator/list/EXAMPLEPOST01
+  influencer  tastemade | amazon.com/shop/tastemade[/…]  -> the handle
+  post        1N84PQ3CI4NW0 | amazon.com/shop/tastemade/list/1N84PQ3CI4NW0
               -> {"handle": …|None, "id": …}
   node        172282 | amazon.com/s?rh=n:172282 | amazon.com/b?node=172282
               | …/s?k=x&i=electronics&rh=n:172282,n:541966 (last node wins)
@@ -77,7 +80,7 @@ def resolve_seller(value):
             sid = query.get(key, [None])[0]
             if sid and _SELLER_RE.match(sid.upper()):
                 return sid.upper()
-    raise ValueError("seller must be an Amazon seller id (e.g. A000000000001) or a seller link (amazon.com/sp?seller=<id>)")
+    raise ValueError("seller must be an Amazon seller id (e.g. A1D09S7Q0OD6TH) or a seller link (amazon.com/sp?seller=<id>)")
 
 
 def resolve_influencer(value):
@@ -90,7 +93,7 @@ def resolve_influencer(value):
     value = value.lstrip("@")
     if _HANDLE_RE.match(value):
         return value
-    raise ValueError("influencer must be an Amazon storefront name (e.g. examplecreator) or an amazon.com/shop/<name> link")
+    raise ValueError("influencer must be an Amazon storefront name (e.g. tastemade) or an amazon.com/shop/<name> link")
 
 
 def resolve_post(value):
@@ -103,7 +106,7 @@ def resolve_post(value):
         raise ValueError("post link must look like amazon.com/shop/<name>/list/<id>")
     if _POST_ID_RE.match(value.upper()):
         return {"handle": None, "id": value}
-    raise ValueError("post must be an influencer list / post id (e.g. EXAMPLEPOST01) or its amazon.com/shop/<name>/list/<id> link")
+    raise ValueError("post must be an influencer list / post id (e.g. 1N84PQ3CI4NW0) or its amazon.com/shop/<name>/list/<id> link")
 
 
 def resolve_node(value):

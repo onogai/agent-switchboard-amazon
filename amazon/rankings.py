@@ -64,21 +64,39 @@ def bestsellers(category="", list_type="best_sellers", country=None, language=No
     seen = set()
     unique = []
     for item in items:
-        if item["asin"] in seen:
+        # a product ranks once per list: on the all-departments page the same product can
+        # rank in two departments (Home & Kitchen and Kitchen & Dining), one row for each
+        key = (item.get("category"), item["asin"])
+        if key in seen:
             continue
-        seen.add(item["asin"])
+        seen.add(key)
         unique.append(item)
-    unique.sort(key=lambda i: i.get("rank") or 999)
-    has_more = page < RANK_PAGES and len(unique) >= RANK_PAGE_SIZE
+    by_department = any(i.get("category") for i in unique)      # the all-departments page: each department's first ranks, in page order
+    if not by_department:
+        unique.sort(key=lambda i: i.get("rank") or 999)
+    # a full page of a 100-product list; the all-departments page is one page, however many cards it holds
+    full = not by_department and len(unique) >= RANK_PAGE_SIZE
+    has_more = page < RANK_PAGES and full
+    total = len(unique)
+    if by_department and page > 1:
+        # Amazon ignores `pg` on the all-departments page and answers page 1's carousels again
+        # (amazon.com /gp/bestsellers/?pg=2, 9 Dec 2026): page 1 holds every card, a later page none
+        unique = []
     out = paged_result("items", unique, page, RANK_PAGE_SIZE, has_more=has_more,
                        title=data.get("title"), category=category or None, list_type=list_type,
                        link=site["base"] + path, categories=data.get("tree"), related_lists=data.get("tabs"),
                        country=site["country"], domain=site["host"])
-    out["pagination"]["total_pages"] = RANK_PAGES if len(unique) >= RANK_PAGE_SIZE else page
-    out["pagination"]["total_count"] = RANK_PAGE_SIZE * RANK_PAGES if len(unique) >= RANK_PAGE_SIZE else len(unique)
-    if not unique:
-        # category aliases differ per marketplace (amazon.de: ce-de, not
-        # electronics) and some lists are empty at times (movers & shakers)
+    out["pagination"]["total_pages"] = RANK_PAGES if full else 1 if by_department else page
+    out["pagination"]["total_count"] = RANK_PAGE_SIZE * RANK_PAGES if full else total
+    if by_department:
+        out["note"] = ("Without `category`, Amazon shows the first ranks of each department it features; every item carries its "
+                       "`category`. Pass a `category` path for that department's full top 100.")
+    elif not unique and data.get("empty_message"):
+        # Amazon's page says the list is empty (movers & shakers, most wished for and most gifted, every
+        # category on US, GB, DE and IN since September 2026 at least): the category is right, the list is not there
+        out["note"] = f"Amazon shows no items in this list right now. Its page says: \"{data['empty_message']}\""
+    elif not unique:
+        # category aliases differ per marketplace (amazon.de: ce-de, not electronics)
         out["note"] = ("Amazon returned no items for this list; check `categories` for the aliases this marketplace uses, "
                        "or the list may be empty right now.")
     return out
@@ -126,8 +144,8 @@ def _hydrate_prices(site, csrf, products, currency, locale=None):
     return products
 
 
-def deals(country=None, language=None, collection=None, min_discount=None, max_discount=None,
-          sort="featured", page=1, include_prices=True):
+def deals(country=None, language=None, collection=None, department_id=None, brand=None, min_discount=None, max_discount=None,
+          min_rating=None, prime_early_access=None, sort="featured", page=1, include_prices=True):
     site, locale = context(country, language)
     cfg = _deals_config(site, locale, collection)
     symphony = cfg.get("symphonyConfig") or {}
@@ -138,19 +156,40 @@ def deals(country=None, language=None, collection=None, min_discount=None, max_d
     attributes = (bubble or {}).get("attributes") or {}
     filter_info = attributes.get("filterInfo") or symphony.get("filterInfo") or {}
     rank_group = attributes.get("rankingStrategy") or symphony.get("rankingStrategy")
+    refinement_filters = []
+    if department_id:
+        refinement_filters.append({"id": "departments", "value": [str(department_id)]})
+    if brand:
+        # brand refinement values are "<brand id>|<name>"; a bare name is
+        # matched against the brands the grid currently lists
+        value = brand
+        if "|" not in brand:
+            options = next((r.get("options") or [] for r in (cfg.get("productSearchResponse") or {}).get("refinements") or []
+                            if r.get("id") == "brands"), [])
+            for option in options:
+                if (option.get("value") or "").split("|", 1)[-1].lower() == brand.lower():
+                    value = option["value"]
+                    break
+        refinement_filters.append({"id": "brands", "value": [value]})
+    if min_rating:
+        refinement_filters.append({"id": "reviewRating", "value": [str(int(min_rating))]})
+    if prime_early_access:
+        refinement_filters.append({"id": "accessType", "value": ["2"]})
     range_filters = []
     if min_discount is not None or max_discount is not None:
         range_filters.append({"id": "percentOff", "min": int(min_discount or 0), "max": int(max_discount or 100)})
     # The page embeds the first 30 products of the default grid only; a
     # collection page renders its grid client-side, so every filtered /
     # sorted / paged / collection request goes through the d2b search API.
-    use_embedded = page == 1 and not collection and not range_filters and sort in (None, "featured")
+    use_embedded = page == 1 and not collection and not refinement_filters and not range_filters and sort in (None, "featured")
     if use_embedded:
         response = cfg.get("productSearchResponse") or {}
     else:
         params = {"pageSize": str(DEALS_PAGE_SIZE), "startIndex": str((page - 1) * DEALS_PAGE_SIZE), "calculateRefinements": "true",
                   "rankingContext": json.dumps({"pageTypeId": "deals", "rankGroup": rank_group}, separators=(",", ":")),
                   "filters": json.dumps(filter_info, separators=(",", ":"))}
+        if refinement_filters:
+            params["refinementFilters"] = json.dumps(refinement_filters, separators=(",", ":"))
         if range_filters:
             params["rangeRefinementFilters"] = json.dumps(range_filters, separators=(",", ":"))
         if DEAL_SORTS.get(sort):
@@ -158,7 +197,7 @@ def deals(country=None, language=None, collection=None, min_discount=None, max_d
         response = fetch.ajax_json(site["country"], "/d2b/api/v1/products/search", params, referer=site["base"] + "/deals",
                                    headers={"accept": "application/json, text/plain, */*"}, language=locale, label="deals search")
         if not isinstance(response, dict) or "products" not in response:
-            raise fetch.AmazonBadRequest("deals search rejected the filters")
+            raise fetch.AmazonBadRequest(f"deals search rejected the filters: {str(response)[:120]}")
     products = [P.deal_product(p, site) for p in response.get("products") or [] if isinstance(p, dict)]
     if include_prices and products:
         _hydrate_prices(site, cfg.get("csrfToken"), products, site["currency"], locale)

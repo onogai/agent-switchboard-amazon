@@ -41,6 +41,6 @@ def products(seller, country=None, language=None, page=1, sort="relevance", quer
     site, locale = context(country, language)
     params = S._search_params(query=query, seller=seller, page=page, sort=sort)
     params["marketplaceID"] = site["marketplace_id"]
-    out = S._run_search(site, locale, params, False, page, seller_id=seller, query=query, country=site["country"], domain=site["host"])
+    out = S._run_search(site, locale, params, {}, page, seller_id=seller, query=query, country=site["country"], domain=site["host"])
     out.pop("departments", None)
     return out
