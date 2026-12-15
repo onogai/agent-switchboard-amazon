@@ -1,4 +1,6 @@
-"""Marketplace context, pagination, and concurrent product hydration."""
+"""Helpers shared by the Amazon endpoint modules: the paged-result
+envelope route_glue lifts, the marketplace context, and the fan-out
+executor for per-ASIN hydration."""
 from concurrent.futures import ThreadPoolExecutor
 
 from amazon import fetch, sites
@@ -25,7 +27,9 @@ def pagination(page, per_page, total=None, has_more=None):
 
 
 def paged_result(key, results, page, per_page, total=None, has_more=None, **extra):
-    """Return results with their pagination metadata."""
+    """Endpoint result with a `pagination` block route_glue lifts into the
+    flat gateway shape (count / per_page / current_page / total_pages /
+    next / previous)."""
     if has_more is None and total is None:
         has_more = len(results) >= per_page
     out = dict(extra)

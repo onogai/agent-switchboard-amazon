@@ -1,4 +1,7 @@
-"""Parse Amazon storefront HTML and JSON into tool results.
+"""Amazon page/JSON parsers -> the public response shapes (spec in
+scrapers/prompts.md: snake_case, `link` not url, is_* booleans, numeric
+amounts + `currency`, nested objects, identity keys first, metadata last,
+null for missing, no tracking junk).
 
 Surfaces parsed here:
   search_page(html, site)         /s result pages (also browse nodes, seller
@@ -28,7 +31,7 @@ forms and their tokens, presentation-only strings ("Brief content visible,
 double tap…"), duplicated price renderings (a-offscreen vs whole/fraction).
 """
 import html as _html
-import json
+import fastjson
 import re
 from datetime import datetime
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
@@ -304,7 +307,7 @@ def balanced_json(text_, start):
             depth -= 1
             if depth == 0:
                 try:
-                    return json.loads(text_[start:i + 1])
+                    return fastjson.loads(text_[start:i + 1])
                 except ValueError:
                     return None
     return None
@@ -333,12 +336,12 @@ def a_state(soup_, key):
     """The JSON of a <script type="a-state" data-a-state='{"key":…}'> block."""
     for script in soup_.select('script[type="a-state"]'):
         try:
-            meta = json.loads(_html.unescape(script.get("data-a-state") or "{}"))
+            meta = fastjson.loads(_html.unescape(script.get("data-a-state") or "{}"))
         except ValueError:
             continue
         if meta.get("key") == key:
             try:
-                return json.loads(script.get_text() or "null")
+                return fastjson.loads(script.get_text() or "null")
             except ValueError:
                 return None
     return None
@@ -357,6 +360,30 @@ _BADGE_KEYS = (("best seller", "is_best_seller"), ("amazon's choice", "is_amazon
                ("new on amazon", "is_new_arrival"), ("lowest price", "is_lowest_price_in_days"))
 
 
+def price_span_text(price):
+    """The price an `.a-price` element shows, as text.
+
+    Its `.a-offscreen` copy is the price, except on cards where Amazon
+    leaves the decimal mark out of it: the "N offers from" cards of the
+    best sellers lists write `<span class="a-offscreen">$23301</span>` next
+    to whole "233", an EMPTY `.a-price-decimal` and fraction "01" (amazon.com
+    electronics, 9 Dec 2026: AirPods Pro 3 "6 offers from $233.01" answered
+    23301, Apple Watch Series 12 "8 offers from $284.05" answered 28405).
+    There the visible whole and fraction are joined with a decimal mark."""
+    if price is None:
+        return None
+    offscreen = text(first(price, ".a-offscreen")) or None
+    whole = re.sub(r"[.,\s]+$", "", text(first(price, ".a-price-whole")) or "")
+    fraction = text(first(price, ".a-price-fraction")) or ""
+    if whole and fraction.isdigit():
+        shown = re.sub(r"\D", "", whole) + fraction
+        split = re.search(r"[.,]\s*" + fraction + r"\D*$", offscreen or "")
+        if offscreen is None or (re.sub(r"\D", "", offscreen) == shown and not split):
+            mark = "," if "." in whole else "."            # the mark the whole part does not group with
+            return (text(first(price, ".a-price-symbol")) or "") + whole + mark + fraction
+    return offscreen or text(price)
+
+
 def _price_block(el, currency):
     """{amount, currency, list_price, unit_price, unit, text} from any
     element holding .a-price spans (search card, product page, offer)."""
@@ -366,7 +393,7 @@ def _price_block(el, currency):
     current = None
     strike = None
     for price in prices:
-        offscreen = text(first(price, ".a-offscreen")) or text(price)
+        offscreen = price_span_text(price)
         if price.get("data-a-strike") == "true" or "a-text-price" in (price.get("class") or []):
             strike = strike or offscreen
         else:
@@ -595,25 +622,137 @@ def _variations(html_text, site):
             "count": len(products)}
 
 
-def _images(html_text):
+# The image block's own gallery of the product on the page (ImageBlockATF):
+#   'colorImages': { 'initial': A.$.parseJSON('[{"hiRes":…,"large":…,"main":{…}}, …]') }
+# a JS object literal, not JSON, so json_after('"colorImages"') never sees it.
+_GALLERY_RE = re.compile(r"""['"]colorImages['"]\s*:\s*\{\s*['"]initial['"]\s*:\s*""")
+_PARSE_JSON_CALL_RE = re.compile(r"""[\w$.]*parseJSON\(\s*'""")
+_JS_ESCAPE_RE = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", re.S)
+_JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+_IMAGE_ID_RE = re.compile(r"/images/I/([^./]+)")
+_MAIN_IMAGE_TAG_RE = re.compile(r'<img\b[^>]*\bid="(?:landingImage|imgBlkFront|ebooksImgBlkFront)"[^>]*>')
+
+
+def _js_single_quoted(text_, start):
+    """The value of the JS string literal whose opening quote ends just
+    before `start` (the browser's unescape: \\' -> ', \\\\ -> \\, \\uXXXX)."""
+    i = start
+    while i < len(text_):
+        ch = text_[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            break
+        i += 1
+    else:
+        return None
+
+    def unescape(m):
+        code = m.group(1)
+        if code[0] in "ux" and len(code) > 1:
+            return chr(int(code[1:], 16))
+        return _JS_ESCAPES.get(code, code)
+    return _JS_ESCAPE_RE.sub(unescape, text_[start:i])
+
+
+def _gallery_entries(html_text):
+    """The ImageBlockATF gallery entries ([] when the page has none). The list
+    is either a parseJSON('…') string (2026 layout, every marketplace) or a
+    plain array literal."""
+    for m in _GALLERY_RE.finditer(html_text):
+        j = m.end()
+        call = _PARSE_JSON_CALL_RE.match(html_text, j)
+        if call:
+            raw = _js_single_quoted(html_text, call.end())
+            try:
+                value = fastjson.loads(raw) if raw else None
+            except ValueError:
+                value = None
+        elif html_text.startswith("[", j):
+            value = balanced_json(html_text, j)
+        else:
+            continue
+        if isinstance(value, list) and value:
+            return value
+    return []
+
+
+def _largest(sizes):
+    """The link of the biggest picture in a {link: [width, height]} map."""
+    best, area = None, -1
+    for link, dims in (sizes or {}).items():
+        try:
+            size = int(dims[0]) * int(dims[1])
+        except (TypeError, ValueError, IndexError):
+            size = 0
+        if size > area:
+            best, area = link, size
+    return best
+
+
+def _twister_entries(html_text):
+    """The variation widget's colorImages JSON ({colour name: [entries]};
+    {} on products without colour/style variations): the group of the colour
+    on the page, else every group."""
     color_images = json_after(html_text, '"colorImages"')
+    if not isinstance(color_images, dict) or not color_images:
+        return []
+    if "initial" in color_images:
+        return color_images["initial"] or []
+    landing = (re.search(r'"landingAsinColor"\s*:\s*"((?:[^"\\]|\\.)*)"', html_text) or [None, None])[1]
+    if landing is not None:
+        try:
+            landing = fastjson.loads(f'"{landing}"')
+        except ValueError:
+            pass
+        if color_images.get(landing):
+            return color_images[landing]
+    return [entry for group in color_images.values() for entry in group or []]
+
+
+def _main_image_tag(html_text):
+    """The main picture's <img> (any attribute order): data-old-hires, else
+    the biggest data-a-dynamic-image entry, else src."""
+    tag = _MAIN_IMAGE_TAG_RE.search(html_text)
+    if not tag:
+        return None
+    tag = tag.group(0)
+
+    def value(name):
+        m = re.search(rf'\s{name}="([^"]*)"', tag)
+        return _html.unescape(m.group(1)).strip() if m and m.group(1).strip() else None
+    dynamic = value("data-a-dynamic-image")
+    try:
+        sizes = fastjson.loads(dynamic) if dynamic else None
+    except ValueError:
+        sizes = None
+    link = value("data-old-hires") or _largest(sizes if isinstance(sizes, dict) else None) or value("src")
+    return {"hiRes": link, "large": value("src") or link, "thumb": None, "variant": "MAIN"} if link else None
+
+
+def _images(html_text):
+    """The product's pictures, best quality first, each once: the image
+    block's gallery (every marketplace), else the variation widget's
+    colorImages, else the main <img> alone."""
+    entries = _gallery_entries(html_text) or _twister_entries(html_text)
+    if not entries:
+        entries = [e for e in [_main_image_tag(html_text)] if e]
     images = []
     seen = set()
-    if isinstance(color_images, dict):
-        groups = [color_images["initial"]] if "initial" in color_images else list(color_images.values())
-        for group in groups:
-            for entry in group or []:
-                link = entry.get("hiRes") or entry.get("large")
-                if not link or link in seen:
-                    continue
-                seen.add(link)
-                images.append({"link": link, "thumbnail": entry.get("thumb"), "large": entry.get("large"),
-                               "variant": entry.get("variant")})
-    if not images:
-        landing = re.search(r'id="landingImage"[^>]*\sdata-old-hires="([^"]+)"', html_text) or \
-            re.search(r'id="landingImage"[^>]*\ssrc="([^"]+)"', html_text)
-        if landing:
-            images.append({"link": landing.group(1), "thumbnail": None, "large": landing.group(1), "variant": "MAIN"})
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        main = entry.get("main") if isinstance(entry.get("main"), dict) else None
+        link = entry.get("hiRes") or _largest(main) or entry.get("large")
+        if not link:
+            continue
+        key = (_IMAGE_ID_RE.search(link) or [None, link])[1]
+        if key in seen:
+            continue
+        seen.add(key)
+        images.append({"link": link, "thumbnail": entry.get("thumb"), "large": entry.get("large"),
+                       "variant": entry.get("variant")})
     return images
 
 
@@ -675,7 +814,7 @@ def _customers_say(html_text):
     aspects = []
     for token in re.findall(r"k\+b64 ([A-Za-z0-9+/=]+)", html_text):
         try:
-            blob = json.loads(base64.b64decode(token).decode("utf-8", "ignore"))
+            blob = fastjson.loads(base64.b64decode(token).decode("utf-8", "ignore"))
         except Exception:
             continue
         component = str(blob.get("k-component") or "")
@@ -726,12 +865,6 @@ def _buybox(doc, site):
     merchant = first_text(doc, "#merchantInfoFeature_feature_div, #merchant-info") or ""
     ships_from = None
     sold_by = None
-    merchant_feature = first(doc, "#merchantInfoFeature_feature_div")
-    merchant_label = first_text(merchant_feature, ".offer-display-feature-label")
-    merchant_value = first_text(merchant_feature, ".offer-display-feature-text-message")
-    if merchant_value and merchant_label and merchant_label.lower() in ("remitente / vendedor", "shipper / seller"):
-        ships_from = merchant_value
-        sold_by = merchant_value
     for cell in doc.select("#tabular-buybox [tabular-attribute-name]"):
         label = (cell.get("tabular-attribute-name") or "").lower()
         value = first_text(cell, ".tabular-buybox-text-message") or text(cell)
@@ -767,6 +900,18 @@ def _buybox(doc, site):
         "is_fulfilled_by_amazon": "fulfilled by amazon" in merchant.lower() or (ships_from or "").lower().startswith("amazon"),
         "is_sold_by_amazon": (sold_by or "").lower().startswith("amazon"),
     }
+
+
+_BUYING_OPTIONS_RE = re.compile(r'id="buybox-see-all-buying-choices"[^>]*>.*?<a\b[^>]*>(.*?)</a>', re.S)
+
+
+def buying_options_label(html_text):
+    """The text of the "See All Buying Options" button, None without one.
+    A product page shows it in place of the price when no offer holds the
+    buy box: no price, no availability line and no seller are on the page,
+    the offers are one click away (products.fill_from_offers)."""
+    match = _BUYING_OPTIONS_RE.search(html_text or "")
+    return clean(_html.unescape(re.sub(r"<[^>]+>", " ", match.group(1)))) or None if match else None
 
 
 def _availability(doc):
@@ -857,41 +1002,16 @@ def _unit_price(scope):
     return {"amount": amount, "per": clean(match.group(1))}
 
 
-def _current_price_text(scope):
-    """Read the main price before considering other prices in the apex block.
-
-    Some Amazon pages leave its accessibility span blank while rendering the
-    actual amount in the visible digits. Other prices in the same block can be
-    payment options, so a broad .a-price fallback must come last.
-    """
-    for price in scope.select(".priceToPay, .apexPriceToPay, .apex-pricetopay-value"):
-        if price.find_parent(class_=_SNS_CLASSES) is not None or price.find_parent(id=_SNS_IDS) is not None:
-            continue
-        offscreen = first(price, ".a-offscreen, .aok-offscreen")
-        value = text(offscreen)
-        if amount_of(value) is not None:
-            return value
-        visible = first(price, '[aria-hidden="true"]')
-        value = clean(visible.get_text("", strip=True)) if visible is not None else None
-        if amount_of(value) is not None:
-            return value
-    return None
-
-
 def _price(doc, currency):
     scopes = [first(doc, sel) for sel in ("#apex_desktop", "#corePriceDisplay_desktop_feature_div", "#corePrice_feature_div",
                                           "#corePrice_desktop", "#price", "#buybox")]
     scopes = [sc for sc in scopes if sc is not None]
     current = strike = scope = None
-    current_text = None
     for scope in scopes:
-        current_text = _current_price_text(scope)
-        if current_text is None:
-            current = _outside_unit_price(scope.select(
-                ".priceToPay .a-offscreen, .apexPriceToPay .a-offscreen, .a-price:not([data-a-strike=true]) .a-offscreen")) \
-                or _outside_unit_price(scope.select(".priceToPay .aok-offscreen, .apexPriceToPay .aok-offscreen, .aok-offscreen"))
-            current_text = text(current)
-        if amount_of(current_text) is not None:
+        current = _outside_unit_price(scope.select(
+            ".priceToPay .a-offscreen, .apexPriceToPay .a-offscreen, .a-price:not([data-a-strike=true]) .a-offscreen")) \
+            or _outside_unit_price(scope.select(".priceToPay .aok-offscreen, .apexPriceToPay .aok-offscreen, .aok-offscreen"))
+        if current is not None and amount_of(text(current)) is not None:
             # strike-through / RRP ("UVP", "Prix conseillé", "List Price"), never the per-unit price
             strike = _outside_unit_price(scope.select(".basisPrice .a-offscreen")) \
                 or _outside_unit_price(scope.select("[data-a-strike=true] .a-offscreen")) \
@@ -900,7 +1020,7 @@ def _price(doc, currency):
         current = None
     if scope is None:
         return None
-    block = money(current_text, currency)
+    block = money(text(current), currency) if current is not None else None
     if block is None:
         block = {"amount": None, "currency": currency}
     block["list_price"] = amount_of(text(strike)) if strike is not None else None
@@ -980,8 +1100,7 @@ def product_page(html_text, site):
                                   "#mir-layout-DELIVERY_BLOCK .a-icon-prime, #prime-badge, #primeExclusivePricingMessage")),
         "rating": {"average": rating, "count": ratings_count, "histogram": _histogram(doc)} if rating is not None or ratings_count else None,
         "bought_past_month": bought_past_month(first_text(doc, "#social-proofing-faceout-title-tk_bought")),
-        "badges": {"is_best_seller": "best seller" in badge_text.lower(),
-                   "is_amazons_choice": "amazon's choice" in badge_text.lower() or bool(first(doc, "#acBadge_feature_div .mvt-ac-badge-wrapper")),
+        "badges": {"is_best_seller": "best seller" in badge_text.lower(), "is_amazons_choice": "amazon's choice" in badge_text.lower(),
                    "best_seller_text": clean(badge_text) or None,
                    "is_climate_pledge_friendly": bool(first(doc, "#climatePledgeFriendly, #climatePledgeFriendlyBadge"))},
         "categories": breadcrumbs,
@@ -1084,7 +1203,7 @@ def _recs_list(doc):
     if grid is None:
         return []
     try:
-        return json.loads(_html.unescape(grid.get("data-client-recs-list") or "[]"))
+        return fastjson.loads(_html.unescape(grid.get("data-client-recs-list") or "[]"))
     except ValueError:
         return []
 
@@ -1097,7 +1216,9 @@ def bestseller_card(card, site, meta=None):
     count = to_int(re.search(r"stars?,\s*([\d,. ]+)", rating_label or "").group(1)) if rating_label and re.search(r"stars?,\s*([\d,. ]+)", rating_label) else None
     if count is None:
         count = to_int(first_text(card, "span.a-size-small"))
-    price_text = first_text(card, ".p13n-sc-price, ._cDEzb_p13n-sc-price_3mJ9Z, span.a-color-price, .a-price .a-offscreen")
+    price_el = first(card, ".p13n-sc-price, ._cDEzb_p13n-sc-price_3mJ9Z, span.a-color-price, .a-price")
+    # an "N offers from" card holds an .a-price whose hidden copy lacks the decimal mark (price_span_text)
+    price_text = (price_span_text(price_el) if "a-price" in (price_el.get("class") or []) else text(price_el)) if price_el is not None else None
     meta = meta or {}
     rank = to_int(first_text(card, ".zg-bdg-text")) or to_int(meta.get("render.zg.rank"))
     change = percent_of(meta.get("render.zg.bsms.percentageChange") or "")
@@ -1116,6 +1237,40 @@ def bestseller_card(card, site, meta=None):
     }
 
 
+_ZG_PATH_RE = re.compile(r"/(?:zgbs|gp/(?:bestsellers|new-releases|movers-and-shakers|most-wished-for|most-gifted))/([^?#]*)")
+
+
+def _bestseller_carousels(doc, site):
+    """The cards of the all-departments page (/gp/bestsellers/ with no
+    category). It has no grid: it shows one carousel per department, "Best
+    Sellers in Books" with a "See More" link, each with its first 6 ranks
+    rendered (amazon.com, 9 Dec 2026: 6 carousels, 36 cards, and the call
+    answered `items: []`). Every card carries the department it ranks in:
+    `category` is its path, the value the `category` parameter takes, with
+    `category_name` and `category_link` beside it (flat, so an actor row
+    that spreads the item gets the department in its own `category` column)."""
+    out = []
+    for carousel in doc.select(".p13n-sc-shoveler"):
+        # the "See More" link: the first list link that names a department once its
+        # ref= tail is gone (a link to the list's own root, /gp/bestsellers/ref=…, names none)
+        href = category = None
+        for a in carousel.select("a[href]"):
+            candidate = re.sub(r"/ref=[^/?#]*", "", attr(a, "href") or "")
+            path = _ZG_PATH_RE.search(candidate)
+            if path and path.group(1).strip("/"):
+                href, category = candidate, path.group(1).strip("/")
+                break
+        heading = first_text(carousel, "h2")
+        if category is None or not heading:
+            continue
+        department = {"category": category, "category_name": clean(heading), "category_link": absolute(site, href)}
+        for card in carousel.select("li.a-carousel-card"):
+            parsed = bestseller_card(card, site)
+            if parsed["asin"]:
+                out.append({**parsed, **department})
+    return out
+
+
 def bestsellers_page(html_text, site):
     doc = soup(html_text)
     recs = _recs_list(doc)
@@ -1126,6 +1281,8 @@ def bestsellers_page(html_text, site):
         parsed = bestseller_card(card, site, meta_by_asin.get(asin))
         if parsed["asin"]:
             items.append(parsed)
+    if not items:
+        items = _bestseller_carousels(doc, site)
     tree = []
     for li in doc.select("[class*=zg-browse-item], [class*=zg-root-browse-item]"):
         a = first(li, "a[href]")
@@ -1139,6 +1296,10 @@ def bestsellers_page(html_text, site):
         tree.append({"name": name, "path": (path.group(1).strip("/") or None) if path else None,
                      "link": absolute(site, href) if href else None,
                      "is_selected": a is None, "is_root": "zg-root-browse-item" in " ".join(li.get("class") or [])})
+    names = {t["path"]: t["name"] for t in tree if t["path"]}
+    for item in items:                                # a carousel's heading is "Best Sellers in <department>": the tree has the bare name
+        if names.get(item.get("category")):
+            item["category_name"] = names[item["category"]]
     card_root = first(doc, "[data-acp-path]")
     grid = first(doc, ".p13n-desktop-grid")
     acp = None
@@ -1155,6 +1316,10 @@ def bestsellers_page(html_text, site):
         "tree": tree,
         "tabs": tabs,
         "acp": acp,
+        # Amazon's own words for a list it has no items in, in the grid where the cards would be: "Sorry, there are
+        # no movers and shakers available in this category. Please check back later." (every movers, most wished
+        # for and most gifted list on US, GB, DE and IN, 11 Dec 2026, in a real Chrome too)
+        "empty_message": None if items or recs else first_text(doc, ".p13n-desktop-grid h4"),
     }
 
 
@@ -1414,3 +1579,82 @@ def suggestion(raw):
         "department_alias": (raw.get("scopes") or [{}])[0].get("alias") if raw.get("scopes") else None,
         "is_ghost": bool(raw.get("ghost")) or None,
     })
+
+
+# ---- search by image (StyleSnap upload answer) ------------------------------------------
+
+def _detected_object(properties):
+    """The part of the picture Amazon matched (its bounding box), as
+    fractions of the picture's width / height (independent of the size the
+    picture was uploaded at)."""
+    box = (properties or {}).get("boundingBox") or {}
+    width, height = box.get("imageWidth") or box.get("imw"), box.get("imageHeight") or box.get("imh")
+    left, top = box.get("topLeftX", box.get("tlx")), box.get("topLeftY", box.get("tly"))
+    right, bottom = box.get("bottomRightX", box.get("brx")), box.get("bottomRightY", box.get("bry"))
+    if not (width and height) or None in (left, top, right, bottom):
+        return None
+    return {"x": round(left / width, 4), "y": round(top / height, 4),
+            "width": round((right - left) / width, 4), "height": round((bottom - top) / height, 4)}
+
+
+def image_search_card(item, site):
+    """One detailed match (bbxAsinMetadataList) -> a product card; the
+    names follow the search cards (asin, title, brand, price, rating)."""
+    asin = (item or {}).get("asin")
+    if not asin:
+        return None
+    price = money(item.get("price"), site["currency"])
+    if price is not None:
+        price["list_price"] = amount_of(item.get("listPrice"))
+    rating, count = to_float(item.get("averageOverallRating"), 1), to_int(item.get("totalReviewCount"))
+    availability = item.get("availability")
+    return {
+        "asin": asin,
+        "title": clean(item.get("title")),
+        "brand": clean(item.get("byLine")),
+        "link": product_link(site, asin),
+        "image": full_image(item.get("imageUrl")),
+        "price": price,
+        "rating": {"average": rating, "count": count} if rating is not None or count is not None else None,
+        "availability": availability.lower() if isinstance(availability, str) and availability else None,
+        "variation_asins": [v["asin"] for v in item.get("twisterVariations") or [] if isinstance(v, dict) and v.get("asin")],
+        "colors": [{"asin": c.get("asin"), "hex": c.get("hexColor")} for c in item.get("colorSwatches") or []
+                   if isinstance(c, dict) and c.get("hexColor")],
+    }
+
+
+def image_search(payload, site):
+    """A StyleSnap upload answer -> the matches. searchResults[0] is the
+    object Amazon matched: every matched ASIN in Amazon's order with its
+    score (bbxAsinList / subContent, ~50-70) and details for some of them
+    (bbxAsinMetadataList: 30 on .com, 8-25 elsewhere, not always the first
+    ones; 2026-11-20). Detailed matches are `results`, the rest
+    `more_results` (ASIN, link, score); `position` is the place in Amazon's
+    full order."""
+    found = ((payload or {}).get("searchResults") or [None])[0] or {}
+    scores = {}
+    for sub in found.get("subContent") or []:
+        if isinstance(sub, dict) and sub.get("contentType") == "ASIN" and sub.get("content"):
+            scores.setdefault(sub["content"], to_float((sub.get("properties") or {}).get("score"), 4))
+    order = [a for a in found.get("bbxAsinList") or [] if isinstance(a, str) and a] or list(scores)
+    position = {asin: n for n, asin in enumerate(dict.fromkeys(order), 1)}
+    results = []
+    for item in found.get("bbxAsinMetadataList") or []:
+        card = image_search_card(item, site)
+        if card and card["asin"] not in {r["asin"] for r in results}:
+            card["match_score"] = scores.get(card["asin"])
+            card["position"] = position.get(card["asin"])
+            results.append(card)
+    results.sort(key=lambda card: card["position"] or len(position) + 1)
+    detailed = {card["asin"] for card in results}
+    more = [{"asin": asin, "link": product_link(site, asin), "match_score": scores.get(asin), "position": n}
+            for asin, n in position.items() if asin not in detailed]
+    link = found.get("searchResultUrl")
+    return {
+        "detected_object": _detected_object(found.get("properties")),
+        # a detailed match Amazon left out of its order is still a match
+        "matches_count": len(position) + sum(1 for card in results if card["position"] is None),
+        "results": results,
+        "more_results": more,
+        "search_link": absolute(site, link) if link else None,
+    }
