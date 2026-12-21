@@ -1,5 +1,6 @@
 id: amazon
 name: Amazon
+icon: assets/icon.svg
 mcp_auth: none
 mcp_port: 8769
 mcp_path: /mcp
